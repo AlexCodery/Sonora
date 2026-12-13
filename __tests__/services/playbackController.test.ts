@@ -9,6 +9,7 @@ import {
   type SonoraDatabase,
   type TrackRow,
 } from '@/db';
+import { ExpoAudioEngineAdapter } from '@/services/audio/ExpoAudioEngineAdapter';
 import { PlaybackController } from '@/services/audio/PlaybackController';
 import type {
   AudioEngineCallbacks,
@@ -18,6 +19,55 @@ import type {
 import { usePlayerStore } from '@/stores/usePlayerStore';
 
 import { createTestDatabase } from '../db/testDb';
+import {
+  activePlaylists,
+  audiblePlaylists,
+  fakeAudioControl,
+  FakeNativePlaylist,
+} from './fakeExpoAudio';
+
+// The real ExpoAudioEngineAdapter is exercised against a fake native layer (see fakeExpoAudio.ts).
+jest.mock('expo-audio', () => require('./fakeExpoAudio'));
+jest.mock('expo-file-system', () => ({
+  File: class {
+    readonly exists = true;
+  },
+}));
+
+function seedSampleTracks(db: SonoraDatabase): TrackRow[] {
+  upsertTracks(db, [
+    {
+      uri: 'file:///music/1.mp3',
+      sourceType: 'imported',
+      title: 'First Light',
+      artist: 'Nora',
+      album: 'Dawn',
+      durationMs: 200_000,
+      addedAt: 1000,
+    },
+    {
+      uri: 'file:///music/2.mp3',
+      sourceType: 'imported',
+      title: 'Green Horizon',
+      artist: 'Nora',
+      album: 'Dawn',
+      durationMs: 0, // intentionally 0 to verify backfill from engine
+      addedAt: 2000,
+    },
+    {
+      uri: 'file:///music/3.mp3',
+      sourceType: 'imported',
+      title: 'Silent Pine',
+      artist: 'Nora',
+      album: 'Dawn',
+      durationMs: 180_000,
+      addedAt: 3000,
+    },
+  ]);
+  return queryTracks(db, { sortBy: 'title' });
+}
+
+const flushAsync = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 class FakeAudioEngine implements IAudioEngine {
   configured = false;
@@ -172,37 +222,7 @@ describe('PlaybackController', () => {
     const setup = createTestDatabase();
     db = setup.db;
     close = setup.close;
-
-    upsertTracks(db, [
-      {
-        uri: 'file:///music/1.mp3',
-        sourceType: 'imported',
-        title: 'First Light',
-        artist: 'Nora',
-        album: 'Dawn',
-        durationMs: 200_000,
-        addedAt: 1000,
-      },
-      {
-        uri: 'file:///music/2.mp3',
-        sourceType: 'imported',
-        title: 'Green Horizon',
-        artist: 'Nora',
-        album: 'Dawn',
-        durationMs: 0, // intentionally 0 to verify backfill from engine
-        addedAt: 2000,
-      },
-      {
-        uri: 'file:///music/3.mp3',
-        sourceType: 'imported',
-        title: 'Silent Pine',
-        artist: 'Nora',
-        album: 'Dawn',
-        durationMs: 180_000,
-        addedAt: 3000,
-      },
-    ]);
-    sampleTracks = queryTracks(db, { sortBy: 'title' });
+    sampleTracks = seedSampleTracks(db);
     engine = new FakeAudioEngine();
     controller = new PlaybackController(db, engine, usePlayerStore);
   });
@@ -323,5 +343,139 @@ describe('PlaybackController', () => {
     await controller.playQueue([sampleTracks[0]], 0);
     expect(usePlayerStore.getState().isPlaying).toBe(false);
     expect(usePlayerStore.getState().error).toBe('Audio file is missing from device storage.');
+  });
+
+  it('ignores the late failure of a superseded play request', async () => {
+    await controller.initialize();
+
+    let rejectFirst!: (error: Error) => void;
+    jest.spyOn(engine, 'loadQueue').mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectFirst = reject;
+        })
+    );
+
+    const first = controller.playQueue(sampleTracks, 0);
+    await controller.playQueue(sampleTracks, 1);
+    rejectFirst(new Error('Audio file is missing from device storage.'));
+    await first;
+
+    const state = usePlayerStore.getState();
+    expect(state.currentTrack?.title).toBe('Green Horizon');
+    expect(state.isPlaying).toBe(true);
+    expect(state.error).toBeNull();
+  });
+});
+
+describe('PlaybackController single active player (real ExpoAudioEngineAdapter)', () => {
+  let db: SonoraDatabase;
+  let close: () => void;
+  let controller: PlaybackController;
+  let sampleTracks: TrackRow[];
+
+  const titleOf = (playlist: FakeNativePlaylist) =>
+    sampleTracks.find((t) => t.uri === playlist.currentUri)?.title ?? null;
+  const audibleTitles = () => audiblePlaylists().map(titleOf);
+
+  beforeEach(() => {
+    fakeAudioControl.reset();
+    usePlayerStore.getState().reset();
+    const setup = createTestDatabase();
+    db = setup.db;
+    close = setup.close;
+    sampleTracks = seedSampleTracks(db);
+    controller = new PlaybackController(db, new ExpoAudioEngineAdapter(), usePlayerStore);
+  });
+
+  afterEach(() => {
+    controller.dispose();
+    close();
+  });
+
+  it('selecting track B while track A plays results in only B playing', async () => {
+    await controller.initialize();
+
+    await controller.playQueue(sampleTracks, 0);
+    expect(audibleTitles()).toEqual(['First Light']);
+    const playerA = FakeNativePlaylist.instances[0];
+
+    await controller.playQueue(sampleTracks, 1);
+
+    expect(audibleTitles()).toEqual(['Green Horizon']);
+    expect(activePlaylists()).toHaveLength(1);
+    expect(playerA.playing).toBe(false);
+    expect(playerA.released).toBe(true);
+    expect(usePlayerStore.getState().currentTrack?.title).toBe('Green Horizon');
+  });
+
+  it('rapid selection of A, B, C results in only C playing', async () => {
+    await controller.initialize();
+
+    // Fire all three taps without awaiting, as rapid taps on the list do.
+    const taps = [
+      controller.playQueue(sampleTracks, 0),
+      controller.playQueue(sampleTracks, 1),
+      controller.playQueue(sampleTracks, 2),
+    ];
+    await Promise.all(taps);
+
+    expect(audibleTitles()).toEqual(['Silent Pine']);
+    expect(activePlaylists()).toHaveLength(1);
+
+    const state = usePlayerStore.getState();
+    expect(state.currentTrack?.title).toBe('Silent Pine');
+    expect(state.error).toBeNull();
+    expect(getPlaybackState(db)?.currentTrackId).toBe(sampleTracks[2].id);
+    // Superseded requests never actually played, so they must not be logged to history.
+    expect(getRecentlyPlayedTracks(db, 5).map((t) => t.title)).toEqual(['Silent Pine']);
+  });
+
+  it('rapid selection of A, B, C during a slow first audio-session setup still plays only C', async () => {
+    // Not initialized: the audio session is configured lazily by the first load.
+    let openSession!: () => void;
+    fakeAudioControl.sessionGate = new Promise<void>((resolve) => {
+      openSession = resolve;
+    });
+
+    const taps = [
+      controller.playQueue(sampleTracks, 0),
+      controller.playQueue(sampleTracks, 1),
+      controller.playQueue(sampleTracks, 2),
+    ];
+    await flushAsync();
+    openSession();
+    await Promise.all(taps);
+
+    expect(audibleTitles()).toEqual(['Silent Pine']);
+    expect(activePlaylists()).toHaveLength(1);
+    expect(usePlayerStore.getState().currentTrack?.title).toBe('Silent Pine');
+  });
+
+  it('repeated shuffle leaves exactly one active player', async () => {
+    await controller.initialize();
+    await controller.playQueue(sampleTracks, 0);
+
+    // Playlist screen "Shuffle" button tapped repeatedly.
+    const shuffleTaps = Array.from({ length: 5 }, () =>
+      controller.playQueue(sampleTracks, 0, { forceShuffle: true })
+    );
+    await Promise.all(shuffleTaps);
+
+    expect(activePlaylists()).toHaveLength(1);
+    expect(audiblePlaylists()).toHaveLength(1);
+    expect(audibleTitles()[0]).toBe(usePlayerStore.getState().currentTrack?.title);
+
+    // Player screen shuffle toggle tapped repeatedly while playing. Each toggle reloads with an
+    // initial seek; make the seeks slow and complete newest-first to force out-of-order finishes.
+    fakeAudioControl.holdSeeks = true;
+    const toggles = [controller.toggleShuffle(), controller.toggleShuffle(), controller.toggleShuffle()];
+    await flushAsync();
+    [...fakeAudioControl.pendingSeeks].reverse().forEach((seek) => seek.resolve());
+    await Promise.all(toggles);
+
+    expect(activePlaylists()).toHaveLength(1);
+    expect(audiblePlaylists()).toHaveLength(1);
+    expect(audibleTitles()[0]).toBe(usePlayerStore.getState().currentTrack?.title);
   });
 });

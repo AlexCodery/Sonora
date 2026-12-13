@@ -37,6 +37,11 @@ export class ExpoAudioEngineAdapter implements IAudioEngine {
   private trackChangedSubscription: { remove: () => void } | null = null;
   private listeners = new Set<AudioEngineCallbacks>();
   private sessionConfigured = false;
+  /**
+   * Incremented on every loadQueue()/destroy(). A load that resumes after an `await` and finds a
+   * newer generation has been superseded and must not create or start a player.
+   */
+  private loadGeneration = 0;
 
   async configureSession(): Promise<void> {
     if (this.sessionConfigured) return;
@@ -58,6 +63,45 @@ export class ExpoAudioEngineAdapter implements IAudioEngine {
     }
 
     this.sessionConfigured = true;
+  }
+
+  /**
+   * Stops and fully releases the active native playlist so exactly one player can ever be audible.
+   *
+   * `AudioPlaylist.destroy()` alone is not enough: on Android it only clears lock-screen controls and
+   * unregisters the playlist from the module; the underlying ExoPlayer keeps playing until the JS
+   * object is garbage-collected. We therefore pause first, then destroy, then `release()` the shared
+   * object (the same call expo-audio's own hooks use) so native teardown is deterministic.
+   */
+  private teardownPlaylist(): void {
+    const playlist = this.playlist;
+    if (!playlist) return;
+    this.playlist = null;
+    this.detachPlaylistListeners();
+
+    try {
+      playlist.pause();
+    } catch {
+      // Ignore teardown errors
+    }
+    try {
+      if (this.lockScreenActive) {
+        playlist.clearLockScreenControls();
+      }
+    } catch {
+      // Ignore teardown errors
+    }
+    this.lockScreenActive = false;
+    try {
+      playlist.destroy();
+    } catch {
+      // Ignore teardown errors
+    }
+    try {
+      playlist.release();
+    } catch {
+      // Ignore teardown errors
+    }
   }
 
   private detachPlaylistListeners(): void {
@@ -104,21 +148,16 @@ export class ExpoAudioEngineAdapter implements IAudioEngine {
     startIndex: number,
     options: { autoPlay: boolean; loopMode: AudioPlaylistLoopMode; initialPositionMs?: number }
   ): Promise<void> {
-    await this.configureSession();
+    const generation = ++this.loadGeneration;
 
-    // Dispose any prior playlist cleanly so Android only ever owns one active MediaSession
-    if (this.playlist) {
-      this.detachPlaylistListeners();
-      try {
-        if (this.lockScreenActive) {
-          this.playlist.clearLockScreenControls();
-        }
-      } catch {
-        // Ignore teardown errors
-      }
-      this.playlist.destroy();
-      this.playlist = null;
-      this.lockScreenActive = false;
+    // Stop and release the previous player synchronously, before any await, so the old track
+    // goes silent the moment a new one is requested.
+    this.teardownPlaylist();
+
+    await this.configureSession();
+    if (generation !== this.loadGeneration) {
+      // A newer load started while the session was being configured; let it win.
+      return;
     }
 
     if (tracks.length === 0) {
@@ -156,6 +195,10 @@ export class ExpoAudioEngineAdapter implements IAudioEngine {
         await playlist.seekTo(options.initialPositionMs / 1000);
       } catch {
         // Initial seek can fail before native decoder finishes preparing; non-fatal
+      }
+      if (generation !== this.loadGeneration) {
+        // Superseded during the seek: the newer load has already torn this playlist down.
+        return;
       }
     }
 
@@ -271,19 +314,8 @@ export class ExpoAudioEngineAdapter implements IAudioEngine {
   }
 
   destroy(): void {
-    this.detachPlaylistListeners();
-    if (this.playlist) {
-      try {
-        if (this.lockScreenActive) {
-          this.playlist.clearLockScreenControls();
-        }
-      } catch {
-        // Ignore teardown issues
-      }
-      this.playlist.destroy();
-      this.playlist = null;
-      this.lockScreenActive = false;
-    }
+    this.loadGeneration += 1;
+    this.teardownPlaylist();
     this.listeners.clear();
   }
 }

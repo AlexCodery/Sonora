@@ -38,6 +38,8 @@ export class PlaybackController {
   private initialized = false;
   private lastPersistedAt = 0;
   private lastRecordedTrackId: number | null = null;
+  /** Identifies the latest player-replacing request; older requests ignore their own results. */
+  private switchRequestId = 0;
 
   constructor(
     db: SonoraDatabase,
@@ -119,11 +121,38 @@ export class PlaybackController {
       isRestored: true,
     });
 
-    await this.engine.loadQueue(resolvedTracks, restoredIndex, {
+    await this.switchTrack(resolvedTracks, restoredIndex, {
       autoPlay: false,
-      loopMode: toExpoLoopMode(saved.repeatMode),
       initialPositionMs: saved.positionMs,
     });
+  }
+
+  /**
+   * The single path for every operation that replaces the native player (play a list, shuffle,
+   * reorder, restore). Each call gets a request id; the engine tears down the previous player before
+   * loading, and callers must skip their post-load work when this resolves to `false` because a
+   * newer request has taken over. A failure of a superseded request is swallowed for the same reason.
+   *
+   * next/previous/skipTo intentionally do not use this path: they move within the single active
+   * player and never create a new one.
+   */
+  private async switchTrack(
+    queue: TrackRow[],
+    startIndex: number,
+    options: { autoPlay: boolean; initialPositionMs?: number }
+  ): Promise<boolean> {
+    const requestId = ++this.switchRequestId;
+    try {
+      await this.engine.loadQueue(queue, startIndex, {
+        autoPlay: options.autoPlay,
+        loopMode: toExpoLoopMode(this.store.getState().repeatMode),
+        initialPositionMs: options.initialPositionMs,
+      });
+    } catch (error) {
+      if (requestId !== this.switchRequestId) return false;
+      throw error;
+    }
+    return requestId === this.switchRequestId;
   }
 
   private handleStatusUpdate(status: EngineStatusSnapshot): void {
@@ -238,10 +267,8 @@ export class PlaybackController {
     this.lastRecordedTrackId = null;
 
     try {
-      await this.engine.loadQueue(queue, activeStartIndex, {
-        autoPlay: true,
-        loopMode: toExpoLoopMode(state.repeatMode),
-      });
+      const isLatest = await this.switchTrack(queue, activeStartIndex, { autoPlay: true });
+      if (!isLatest) return;
       this.recordPlayOnce(chosenTrack.id);
       this.persistCurrentState(true);
     } catch (error) {
@@ -355,11 +382,11 @@ export class PlaybackController {
       currentTrack: activeTrack,
     });
 
-    await this.engine.loadQueue(queue, currentIndex, {
+    const isLatest = await this.switchTrack(queue, currentIndex, {
       autoPlay: state.isPlaying,
-      loopMode: toExpoLoopMode(state.repeatMode),
       initialPositionMs: state.positionMs,
     });
+    if (!isLatest) return;
     this.persistCurrentState(true);
   }
 
@@ -492,11 +519,11 @@ export class PlaybackController {
       currentTrack: nextTrack,
     });
 
-    await this.engine.loadQueue(reordered, nextIndex, {
+    const isLatest = await this.switchTrack(reordered, nextIndex, {
       autoPlay: state.isPlaying,
-      loopMode: toExpoLoopMode(state.repeatMode),
       initialPositionMs: state.positionMs,
     });
+    if (!isLatest) return;
     this.persistCurrentState(true);
   }
 
@@ -548,6 +575,7 @@ export class PlaybackController {
   }
 
   dispose(): void {
+    this.switchRequestId += 1;
     this.sleepTimer.cancel();
     this.unsubscribeEngine?.();
     this.unsubscribeEngine = null;
