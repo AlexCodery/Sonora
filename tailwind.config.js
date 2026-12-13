@@ -18,6 +18,7 @@ module.exports = {
           text: "#F3F5F4",
           muted: "#9AA59F",
           subtle: "#66706B",
+          danger: "#D96B6B",
         },
       },
     },

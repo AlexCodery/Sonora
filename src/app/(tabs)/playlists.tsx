@@ -2,13 +2,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { useLiveQuery } from 'drizzle-orm/expo-sqlite';
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
-import { Alert, FlatList, Pressable, Text, View } from 'react-native';
+import { FlatList, Pressable, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ArtworkTile } from '@/components/ArtworkTile';
 import { EmptyState } from '@/components/EmptyState';
 import { ScreenHeader } from '@/components/ScreenHeader';
-import { PlaylistNameModal } from '@/components/playlists';
+import { PlaylistNameModal, PlaylistOptionsSheet } from '@/components/playlists';
 import {
   createPlaylist,
   deletePlaylist,
@@ -35,6 +35,7 @@ export default function PlaylistsScreen() {
 
   const [modalMode, setModalMode] = useState<'create' | 'rename' | null>(null);
   const [editingPlaylist, setEditingPlaylist] = useState<PlaylistWithSummary | null>(null);
+  const [optionsPlaylist, setOptionsPlaylist] = useState<PlaylistWithSummary | null>(null);
 
   const playlistItems = useMemo(
     () => getAllPlaylistsWithCounts(db),
@@ -54,31 +55,19 @@ export default function PlaylistsScreen() {
     setModalMode('rename');
   };
 
-  const confirmDeletePlaylist = (playlist: PlaylistWithSummary) => {
-    Alert.alert(
-      'Delete Playlist',
-      `Are you sure you want to delete "${playlist.name}"? Songs remain in your library.`,
-      [
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => deletePlaylist(db, playlist.id),
-        },
-        { text: 'Cancel', style: 'cancel' },
-      ]
-    );
+  const handlePlaylistMore = (playlist: PlaylistWithSummary) => {
+    setOptionsPlaylist(playlist);
   };
 
-  const handlePlaylistMore = (playlist: PlaylistWithSummary) => {
-    Alert.alert(playlist.name, formatTrackCount(playlist.trackCount), [
-      { text: 'Rename', onPress: () => openRenameModal(playlist) },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: () => confirmDeletePlaylist(playlist),
-      },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
+  const handleOptionsRename = () => {
+    const target = optionsPlaylist;
+    setOptionsPlaylist(null);
+    if (target) openRenameModal(target);
+  };
+
+  const handleOptionsDelete = () => {
+    if (optionsPlaylist) deletePlaylist(db, optionsPlaylist.id);
+    setOptionsPlaylist(null);
   };
 
   const handleModalSubmit = (trimmedName: string) => {
@@ -119,6 +108,7 @@ export default function PlaylistsScreen() {
                 params: { id: String(item.id) },
               })
             }
+            onLongPress={() => handlePlaylistMore(item)}
             className="flex-row items-center px-5 py-2.5 active:bg-sonora-surface/80"
           >
             <ArtworkTile
@@ -158,6 +148,16 @@ export default function PlaylistsScreen() {
             />
           </View>
         }
+      />
+
+      <PlaylistOptionsSheet
+        visible={optionsPlaylist !== null}
+        playlistName={optionsPlaylist?.name ?? ''}
+        trackCount={optionsPlaylist?.trackCount ?? 0}
+        artworkUri={optionsPlaylist?.previewArtUri ?? null}
+        onRename={handleOptionsRename}
+        onDelete={handleOptionsDelete}
+        onClose={() => setOptionsPlaylist(null)}
       />
 
       <PlaylistNameModal

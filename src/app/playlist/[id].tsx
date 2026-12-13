@@ -9,7 +9,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { ArtworkTile } from '@/components/ArtworkTile';
 import { EmptyState } from '@/components/EmptyState';
 import { TrackRow } from '@/components/TrackRow';
-import { AddTracksModal, PlaylistNameModal } from '@/components/playlists';
+import { AddTracksModal, PlaylistNameModal, PlaylistOptionsSheet } from '@/components/playlists';
 import {
   addTrackToPlaylist,
   deletePlaylist,
@@ -57,6 +57,7 @@ export default function PlaylistDetailScreen() {
 
   const [isReordering, setIsReordering] = useState(false);
   const [renameVisible, setRenameVisible] = useState(false);
+  const [optionsVisible, setOptionsVisible] = useState(false);
   const [addTracksVisible, setAddTracksVisible] = useState(false);
 
   const detail = useMemo(
@@ -133,31 +134,18 @@ export default function PlaylistDetailScreen() {
   };
 
   const handleOverflowMenu = () => {
-    Alert.alert(playlist.name, formatTrackCount(playlistTrackList.length), [
-      { text: 'Rename Playlist', onPress: () => setRenameVisible(true) },
-      {
-        text: 'Delete Playlist',
-        style: 'destructive',
-        onPress: () => {
-          Alert.alert(
-            'Delete Playlist',
-            `Delete "${playlist.name}"? Songs remain in your library.`,
-            [
-              {
-                text: 'Delete',
-                style: 'destructive',
-                onPress: () => {
-                  deletePlaylist(db, playlist.id);
-                  router.back();
-                },
-              },
-              { text: 'Cancel', style: 'cancel' },
-            ]
-          );
-        },
-      },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
+    setOptionsVisible(true);
+  };
+
+  const handleOptionsRename = () => {
+    setOptionsVisible(false);
+    setRenameVisible(true);
+  };
+
+  const handleOptionsDelete = () => {
+    setOptionsVisible(false);
+    deletePlaylist(db, playlist.id);
+    router.back();
   };
 
   const handleMoveTrack = (fromIndex: number, toIndex: number) => {
@@ -341,6 +329,16 @@ export default function PlaylistDetailScreen() {
             onAction={() => setAddTracksVisible(true)}
           />
         }
+      />
+
+      <PlaylistOptionsSheet
+        visible={optionsVisible}
+        playlistName={playlist.name}
+        trackCount={playlistTrackList.length}
+        artworkUri={heroArtUri}
+        onRename={handleOptionsRename}
+        onDelete={handleOptionsDelete}
+        onClose={() => setOptionsVisible(false)}
       />
 
       <PlaylistNameModal
