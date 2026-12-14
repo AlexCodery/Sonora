@@ -38,7 +38,10 @@ function createExpoCompatibleSqliteClient(nativeDb: DatabaseSync): SQLiteDatabas
         executeSync(params: unknown) {
           const bound = bindParams(params);
           stmt.setReturnArrays(false);
-          const isSelect = /^\s*(select|pragma|with)\b/i.test(source) || /\breturning\b/i.test(source);
+          const isSelect =
+            /^\s*(select|with)\b/i.test(source) ||
+            (/^\s*pragma\b/i.test(source) && !source.includes('=')) ||
+            /\breturning\b/i.test(source);
           if (isSelect) {
             const rows = stmt.all(...bound) as Record<string, unknown>[];
             return {

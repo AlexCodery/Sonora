@@ -1,4 +1,4 @@
-import { asc, desc, eq, inArray, like, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, like, or, sql } from 'drizzle-orm';
 
 import type { SonoraDatabase } from '../client';
 import { tracks, type TrackRow } from '../schema';
@@ -236,4 +236,33 @@ export function isArtworkReferenced(db: SonoraDatabase, artworkUri: string): boo
 
 export function deleteTrack(db: SonoraDatabase, trackId: number): void {
   db.delete(tracks).where(eq(tracks.id, trackId)).run();
+}
+
+const MEDIASTORE_DURATION_REPAIR_VERSION = 1;
+const MIN_INFLATED_MEDIASTORE_DURATION_MS = 3_600_000;
+
+/**
+ * One-time SQLite repair for MediaStore tracks scanned while `info.duration` (already in ms)
+ * was mistakenly multiplied by 1000. Guarded by `PRAGMA user_version` so it only runs once.
+ */
+export function repairInflatedMediaStoreDurations(db: SonoraDatabase): number {
+  const versionRow = db.get<{ user_version?: number }>(sql`PRAGMA user_version`);
+  if ((versionRow?.user_version ?? 0) >= MEDIASTORE_DURATION_REPAIR_VERSION) {
+    return 0;
+  }
+
+  const result = db
+    .update(tracks)
+    .set({ durationMs: sql`${tracks.durationMs} / 1000` })
+    .where(
+      and(
+        eq(tracks.sourceType, 'mediastore'),
+        gte(tracks.durationMs, MIN_INFLATED_MEDIASTORE_DURATION_MS),
+        sql`(${tracks.durationMs} % 1000) = 0`
+      )
+    )
+    .run();
+
+  db.run(sql`PRAGMA user_version = 1`);
+  return result.changes;
 }

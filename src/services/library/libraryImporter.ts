@@ -201,6 +201,31 @@ export async function importFromDocumentPicker(db: SonoraDatabase): Promise<Impo
 }
 
 /**
+ * Resolves track duration in milliseconds from an expo-media-library AssetInfo record, falling
+ * back to metadata parsed from the file header.
+ *
+ * `expo-media-library` v58 (`next`) already returns `AssetInfo.duration` in milliseconds on both
+ * Android (`MediaStore.MediaColumns.DURATION`) and iOS (`Int(duration * 1000)`), so multiplying by
+ * 1000 again inflates durations by 1000x.
+ */
+export function resolveMediaStoreDurationMs(
+  infoDuration: number | null | undefined,
+  parsedDurationMs?: number
+): number {
+  if (typeof infoDuration === 'number' && Number.isFinite(infoDuration) && infoDuration > 0) {
+    return Math.round(infoDuration);
+  }
+  if (
+    typeof parsedDurationMs === 'number' &&
+    Number.isFinite(parsedDurationMs) &&
+    parsedDurationMs > 0
+  ) {
+    return Math.round(parsedDurationMs);
+  }
+  return 0;
+}
+
+/**
  * Checks or requests Android READ_MEDIA_AUDIO permission and scans device MediaStore audio assets.
  */
 export async function scanDeviceAudioLibrary(
@@ -259,8 +284,7 @@ export async function scanDeviceAudioLibrary(
           const artSeed = meta.album && meta.artist ? `${meta.album}:${meta.artist}` : info.uri;
           const artworkUri = await cacheArtwork(meta.artwork, artSeed);
 
-          const mediaDurationMs =
-            info.duration && info.duration > 0 ? Math.round(info.duration * 1000) : 0;
+          const durationMs = resolveMediaStoreDurationMs(info.duration, meta.durationMs);
 
           batch.push({
             uri: info.uri,
@@ -269,7 +293,7 @@ export async function scanDeviceAudioLibrary(
             artist: meta.artist,
             album: meta.album,
             albumArtist: meta.albumArtist ?? null,
-            durationMs: mediaDurationMs || meta.durationMs || 0,
+            durationMs,
             trackNumber: meta.trackNumber ?? null,
             genre: meta.genre ?? null,
             year: meta.year ?? null,

@@ -1,14 +1,25 @@
 import { useMigrations } from 'drizzle-orm/expo-sqlite/migrator';
-import type { PropsWithChildren } from 'react';
+import { useMemo, type PropsWithChildren } from 'react';
 import { ActivityIndicator, Text, View } from 'react-native';
 
 import { SONORA_COLORS } from '@/theme/tokens';
 import migrations from '../../drizzle/migrations';
 import { getDatabase } from './client';
+import { repairInflatedMediaStoreDurations } from './repositories/tracksRepository';
 
 export function DatabaseProvider({ children }: PropsWithChildren) {
   const db = getDatabase();
   const { success, error } = useMigrations(db, migrations);
+
+  const ready = useMemo(() => {
+    if (!success) return false;
+    try {
+      repairInflatedMediaStoreDurations(db);
+    } catch {
+      // Non-fatal: playback still heals durations individually
+    }
+    return true;
+  }, [db, success]);
 
   if (error) {
     return (
@@ -23,7 +34,7 @@ export function DatabaseProvider({ children }: PropsWithChildren) {
     );
   }
 
-  if (!success) {
+  if (!success || !ready) {
     return (
       <View className="flex-1 bg-sonora-bg items-center justify-center">
         <ActivityIndicator size="small" color={SONORA_COLORS.accent} />

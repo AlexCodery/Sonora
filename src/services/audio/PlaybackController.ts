@@ -159,8 +159,13 @@ export class PlaybackController {
     const state = this.store.getState();
     const activeTrack = state.queue[status.currentIndex] ?? state.currentTrack;
 
-    // Backfill duration in SQLite if track metadata lacked duration on import
-    if (activeTrack && activeTrack.durationMs === 0 && status.durationMs > 0) {
+    // Backfill or self-heal duration in SQLite if metadata was missing or inaccurate on import
+    if (
+      activeTrack &&
+      status.isLoaded &&
+      status.durationMs > 0 &&
+      (activeTrack.durationMs === 0 || Math.abs(activeTrack.durationMs - status.durationMs) > 2000)
+    ) {
       try {
         this.db
           .update(tracksTable)
@@ -176,7 +181,7 @@ export class PlaybackController {
         t.id === updatedTrack.id ? updatedTrack : t
       );
       state.setStateSlice({
-        currentTrack: updatedTrack,
+        currentTrack: state.currentTrack?.id === updatedTrack.id ? updatedTrack : state.currentTrack,
         queue: updatedQueue,
         originalQueue: updatedOriginal,
       });

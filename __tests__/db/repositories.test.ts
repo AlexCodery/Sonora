@@ -22,6 +22,7 @@ import {
   removeTrackFromPlaylist,
   renamePlaylist,
   reorderPlaylistTracks,
+  repairInflatedMediaStoreDurations,
   savePlaybackState,
   toggleTrackFavorite,
   upsertTracks,
@@ -250,5 +251,53 @@ describe('SONORA SQLite repositories', () => {
     expect(rows).toHaveLength(500);
     const minPlayedAt = Math.min(...rows.map((r) => r.playedAt));
     expect(minPlayedAt).toBe(600);
+  });
+
+  it('repairs inflated MediaStore durations once without altering imported or valid tracks', () => {
+    upsertTracks(db, [
+      {
+        uri: 'file:///music/inflated.mp3',
+        sourceType: 'mediastore',
+        title: 'Inflated Song',
+        durationMs: 226_011_000,
+        addedAt: 100,
+      },
+      {
+        uri: 'file:///music/valid-mediastore.mp3',
+        sourceType: 'mediastore',
+        title: 'Normal Song',
+        durationMs: 215_000,
+        addedAt: 200,
+      },
+      {
+        uri: 'file:///music/imported-long.mp3',
+        sourceType: 'imported',
+        title: 'Imported Long Mix',
+        durationMs: 3_600_000,
+        addedAt: 300,
+      },
+    ]);
+
+    const repairedCount = repairInflatedMediaStoreDurations(db);
+    expect(repairedCount).toBe(1);
+
+    const byTitle = queryTracks(db, { sortBy: 'title' });
+    expect(byTitle.find((t) => t.title === 'Inflated Song')?.durationMs).toBe(226_011);
+    expect(byTitle.find((t) => t.title === 'Normal Song')?.durationMs).toBe(215_000);
+    expect(byTitle.find((t) => t.title === 'Imported Long Mix')?.durationMs).toBe(3_600_000);
+
+    // Subsequent calls are guarded by PRAGMA user_version and leave new long MediaStore tracks alone
+    upsertTracks(db, [
+      {
+        uri: 'file:///music/two-hour-mix.mp3',
+        sourceType: 'mediastore',
+        title: 'Two Hour Mix',
+        durationMs: 7_200_000,
+        addedAt: 400,
+      },
+    ]);
+
+    expect(repairInflatedMediaStoreDurations(db)).toBe(0);
+    expect(queryTracks(db).find((t) => t.title === 'Two Hour Mix')?.durationMs).toBe(7_200_000);
   });
 });

@@ -366,6 +366,33 @@ describe('PlaybackController', () => {
     expect(state.isPlaying).toBe(true);
     expect(state.error).toBeNull();
   });
+
+  it('self-heals inflated stored durations when the loaded audio engine reports true duration', async () => {
+    upsertTracks(db, [
+      {
+        uri: 'file:///music/inflated.mp3',
+        sourceType: 'mediastore',
+        title: 'Inflated Track',
+        artist: 'Nora',
+        album: 'Dawn',
+        durationMs: 226_011_000,
+        addedAt: 4000,
+      },
+    ]);
+    const inflatedTrack = queryTracks(db, { sortBy: 'title' }).find(
+      (t) => t.title === 'Inflated Track'
+    )!;
+
+    await controller.initialize();
+    await controller.playQueue([inflatedTrack], 0);
+
+    engine.emitStatus({ positionMs: 1000, durationMs: 226_011, playing: true, isLoaded: true });
+
+    expect(getTrackById(db, inflatedTrack.id)?.durationMs).toBe(226_011);
+    const state = usePlayerStore.getState();
+    expect(state.durationMs).toBe(226_011);
+    expect(state.currentTrack?.durationMs).toBe(226_011);
+  });
 });
 
 describe('PlaybackController single active player (real ExpoAudioEngineAdapter)', () => {
